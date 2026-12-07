@@ -7,14 +7,17 @@ import {
   doc,
   updateDoc,
   arrayUnion,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import toast from "react-hot-toast";
 import { MdClose } from "react-icons/md";
 import {
   FaRegClock,
   FaRegCalendarAlt,
   FaRegCommentDots,
   FaCog,
+  FaTrash,
 } from "react-icons/fa";
 
 // ── All possible columns ──────────────────────────────────────────────────────
@@ -84,6 +87,12 @@ export default function DistributorTablePage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(20);
 
+  // Row selection & bulk delete
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [deleteTargets, setDeleteTargets] = useState([]);
+  const [deleting, setDeleting] = useState(false);
+  const selectAllRef = useRef(null);
+
   useEffect(() => { fetchEnquiries(); }, []);
 
   // Close col picker on outside click
@@ -138,6 +147,91 @@ export default function DistributorTablePage() {
     (currentPage - 1) * rowsPerPage,
     currentPage * rowsPerPage
   );
+
+  useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [totalPages, currentPage]);
+
+  const pageIds = paginatedData.map((r) => r.docId).filter(Boolean);
+  const allPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+  const somePageSelected = pageIds.some((id) => selectedIds.has(id));
+  const allFilteredSelected =
+    filteredData.length > 0 &&
+    filteredData.every((r) => selectedIds.has(r.docId));
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = somePageSelected && !allPageSelected;
+    }
+  }, [somePageSelected, allPageSelected]);
+
+  const toggleSelectRow = (docId) => {
+    if (!docId) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        pageIds.forEach((id) => next.delete(id));
+      } else {
+        pageIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const selectAllFiltered = () => {
+    setSelectedIds(new Set(filteredData.map((r) => r.docId).filter(Boolean)));
+  };
+
+  const handleConfirmDelete = async () => {
+    if (deleteTargets.length === 0 || deleting) return;
+    setDeleting(true);
+    try {
+      const BATCH_SIZE = 500;
+      for (let i = 0; i < deleteTargets.length; i += BATCH_SIZE) {
+        const chunk = deleteTargets.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => {
+          batch.delete(doc(db, "enquiries", id));
+        });
+        await batch.commit();
+      }
+
+      const deletedSet = new Set(deleteTargets);
+      setData((prev) => prev.filter((item) => !deletedSet.has(item.docId)));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        deletedSet.forEach((id) => next.delete(id));
+        return next;
+      });
+      if (selectedEnquiry && deletedSet.has(selectedEnquiry.docId)) {
+        setSelectedEnquiry(null);
+      }
+
+      toast.success(
+        deleteTargets.length === 1
+          ? "Lead deleted successfully."
+          : `${deleteTargets.length} leads deleted successfully.`
+      );
+      setDeleteTargets([]);
+    } catch (err) {
+      console.error("Failed to delete enquiries:", err);
+      toast.error("Failed to delete selected lead(s). Please try again.");
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   // ── Formatters ──────────────────────────────────────────────────────────────
   const formatDate = (val) => {
@@ -310,56 +404,81 @@ export default function DistributorTablePage() {
 
       <div className="p-4 bg-white min-h-screen">
 
-        {/* ── Top bar: search + column picker ── */}
-        <div className="mb-4 flex items-center gap-3">
-          <input
-            type="text"
-            placeholder="Search enquiries..."
-            value={searchValue}
-            onChange={(e) => setSearchValue(e.target.value)}
-            className="border border-gray-400 px-3 py-2 rounded-md text-sm w-72 focus:outline-none focus:ring-1 focus:ring-blue-400 bg-white"
-          />
+        {/* ── Top bar: search + column picker + bulk actions ── */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <input
+              type="text"
+              placeholder="Search enquiries..."
+              value={searchValue}
+              onChange={(e) => setSearchValue(e.target.value)}
+              className="border border-gray-400 px-3 py-2 rounded-md text-sm w-72 focus:outline-none focus:ring-1 focus:ring-blue-400 bg-white"
+            />
 
-          {/* Column visibility picker — settings icon only */}
-          <div ref={colPickerRef} className="relative">
-            <button
-              onClick={() => setColPickerOpen((v) => !v)}
-              title="Manage columns"
-              className="cog-btn flex items-center justify-center w-9 h-9 border border-gray-400 rounded-md text-gray-500 hover:bg-gray-50 hover:text-gray-700 transition cursor-pointer"
-            >
-              <FaCog size={15} className="cog-icon" />
-            </button>
+            {/* Column visibility picker — settings icon only */}
+            <div ref={colPickerRef} className="relative">
+              <button
+                onClick={() => setColPickerOpen((v) => !v)}
+                title="Manage columns"
+                className="cog-btn flex items-center justify-center w-9 h-9 border border-gray-400 rounded-md text-gray-500 hover:bg-gray-50 hover:text-gray-700 transition cursor-pointer"
+              >
+                <FaCog size={15} className="cog-icon" />
+              </button>
 
-            {colPickerOpen && (
-              <div className="absolute left-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-xl z-50 w-52 py-2">
-                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest px-3 pb-1.5">
-                  Toggle Columns
-                </p>
-                {ALL_COLUMNS.map((col) => (
-                  <label
-                    key={col.key}
-                    className="flex items-center gap-2.5 px-3 py-2 hover:bg-gray-50 cursor-pointer transition"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={visibleCols.has(col.key)}
-                      onChange={() => toggleCol(col.key)}
-                      className="accent-blue-500 w-3.5 h-3.5 flex-shrink-0"
-                    />
-                    <span className="text-sm text-gray-700">{col.label}</span>
-                  </label>
-                ))}
-                <div className="border-t border-gray-100 mt-1 pt-1 px-3">
-                  <button
-                    onClick={resetCols}
-                    className="text-xs text-blue-500 hover:underline cursor-pointer"
-                  >
-                    Reset to default
-                  </button>
+              {colPickerOpen && (
+                <div className="absolute left-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-xl z-50 w-52 py-2">
+                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest px-3 pb-1.5">
+                    Toggle Columns
+                  </p>
+                  {ALL_COLUMNS.map((col) => (
+                    <label
+                      key={col.key}
+                      className="flex items-center gap-2.5 px-3 py-2 hover:bg-gray-50 cursor-pointer transition"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={visibleCols.has(col.key)}
+                        onChange={() => toggleCol(col.key)}
+                        className="accent-blue-500 w-3.5 h-3.5 flex-shrink-0"
+                      />
+                      <span className="text-sm text-gray-700">{col.label}</span>
+                    </label>
+                  ))}
+                  <div className="border-t border-gray-100 mt-1 pt-1 px-3">
+                    <button
+                      onClick={resetCols}
+                      className="text-xs text-blue-500 hover:underline cursor-pointer"
+                    >
+                      Reset to default
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
+
+          {selectedIds.size > 0 && (
+            <div className="flex items-center gap-2.5 bg-red-50 border border-red-200 px-3 py-1.5 rounded-lg">
+              <span className="text-xs font-semibold text-red-700">
+                {selectedIds.size} lead{selectedIds.size > 1 ? "s" : ""} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="text-xs text-gray-600 hover:text-gray-900 underline cursor-pointer"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteTargets([...selectedIds])}
+                className="flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition cursor-pointer shadow-sm"
+              >
+                <FaTrash size={11} />
+                Delete Selected
+              </button>
+            </div>
+          )}
         </div>
 
         {/* TABLE */}
@@ -370,10 +489,38 @@ export default function DistributorTablePage() {
           </div>
         ) : (
           <>
+            {allPageSelected &&
+              filteredData.length > paginatedData.length &&
+              !allFilteredSelected && (
+                <div className="mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-md text-xs text-blue-800 flex items-center justify-between">
+                  <span>
+                    All <strong>{pageIds.length}</strong> leads on this page are selected.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={selectAllFiltered}
+                    className="font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Select all {filteredData.length} matching leads
+                  </button>
+                </div>
+              )}
+
             <div className="overflow-x-auto border border-gray-400 rounded-sm">
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-blue-100">
+                    <th className="w-10 px-3 py-2 border-b border-gray-200 text-center">
+                      <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        checked={allPageSelected}
+                        onChange={toggleSelectAllPage}
+                        aria-label="Select all leads on this page"
+                        title="Select all on this page"
+                        className="w-3.5 h-3.5 accent-[#f56219] cursor-pointer align-middle"
+                      />
+                    </th>
                     {activeColumns.map((col) => (
                       <th
                         key={col.key}
@@ -388,28 +535,45 @@ export default function DistributorTablePage() {
                 <tbody>
                   {paginatedData.length === 0 ? (
                     <tr>
-                      <td colSpan={activeColumns.length} className="text-center py-12 text-gray-500 text-xs">
+                      <td colSpan={activeColumns.length + 1} className="text-center py-12 text-gray-500 text-xs">
                         No enquiries found
                       </td>
                     </tr>
                   ) : (
-                    paginatedData.map((row, idx) => (
-                      <tr
-                        key={row.docId || idx}
-                        className="enq-tr border-b border-gray-200 transition-colors"
-                        onClick={() => openEnquiry(row)}
-                      >
-                        {activeColumns.map((col) => (
+                    paginatedData.map((row, idx) => {
+                      const isSelected = selectedIds.has(row.docId);
+                      return (
+                        <tr
+                          key={row.docId || idx}
+                          className={`enq-tr border-b border-gray-200 transition-colors ${
+                            isSelected ? "bg-orange-50/70" : ""
+                          }`}
+                          onClick={() => openEnquiry(row)}
+                        >
                           <td
-                            key={col.key}
-                            style={{ minWidth: col.minW }}
-                            className="px-4 py-2 align-top"
+                            className="px-3 py-2 text-center align-top"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            {renderCell(row, col.key)}
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectRow(row.docId)}
+                              aria-label={`Select lead ${row.name || row.docId}`}
+                              className="w-3.5 h-3.5 accent-[#f56219] cursor-pointer mt-0.5"
+                            />
                           </td>
-                        ))}
-                      </tr>
-                    ))
+                          {activeColumns.map((col) => (
+                            <td
+                              key={col.key}
+                              style={{ minWidth: col.minW }}
+                              className="px-4 py-2 align-top"
+                            >
+                              {renderCell(row, col.key)}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -506,12 +670,23 @@ export default function DistributorTablePage() {
                     {selectedEnquiry.docId}
                   </p>
                 </div>
-                <button
-                  onClick={() => setSelectedEnquiry(null)}
-                  className="text-gray-400 hover:text-red-500 hover:bg-red-50 p-1.5 rounded-lg transition cursor-pointer"
-                >
-                  <MdClose size={20} />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTargets([selectedEnquiry.docId])}
+                    title="Delete this lead"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-red-600 hover:text-white hover:bg-red-600 border border-red-200 px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+                  >
+                    <FaTrash size={11} />
+                    Delete
+                  </button>
+                  <button
+                    onClick={() => setSelectedEnquiry(null)}
+                    className="text-gray-400 hover:text-red-500 hover:bg-red-50 p-1.5 rounded-lg transition cursor-pointer"
+                  >
+                    <MdClose size={20} />
+                  </button>
+                </div>
               </div>
 
               {/* Two-column body */}
@@ -663,6 +838,59 @@ export default function DistributorTablePage() {
                     </div>
                   )}
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── DELETE CONFIRMATION MODAL ── */}
+        {deleteTargets.length > 0 && (
+          <div className="fixed inset-0 flex items-center justify-center bg-black/50 z-[60] p-4">
+            <div className="modal-in bg-white rounded-xl shadow-2xl max-w-sm w-full p-6 border border-gray-200 space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-red-100 text-red-600 flex items-center justify-center flex-shrink-0">
+                  <FaTrash size={16} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-gray-900 text-base">
+                    Delete {deleteTargets.length === 1 ? "Lead" : `${deleteTargets.length} Leads`}?
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    This action is permanent and cannot be undone.
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-sm text-gray-600">
+                {deleteTargets.length === 1
+                  ? `Are you sure you want to delete enquiry "${deleteTargets[0]}"?`
+                  : `Are you sure you want to permanently delete ${deleteTargets.length} selected enquiries?`}
+              </p>
+
+              <div className="flex gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteTargets([])}
+                  className="flex-1 py-2 border border-gray-300 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-50 transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleConfirmDelete}
+                  className="flex-1 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-semibold rounded-lg transition cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {deleting ? (
+                    <>
+                      <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full spin" />
+                      Deleting…
+                    </>
+                  ) : (
+                    "Delete"
+                  )}
+                </button>
               </div>
             </div>
           </div>
